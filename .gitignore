@@ -7,3 +7,6 @@ __pycache__/
 index.conf
 
 .DS_Store
+
+# internal notes for AI tools, never committed
+CLAUDE.md
