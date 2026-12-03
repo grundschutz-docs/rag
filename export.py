@@ -13,6 +13,7 @@ in sync daily by .github/workflows/export.yml.
     python3 export.py
 """
 import csv
+import hashlib
 import json
 import os
 import re
@@ -42,6 +43,11 @@ OUT_FILE = Path(os.environ.get("GRUNDSCHUTZPP_RAG_OUT", DEFAULT_OUT_FILE))
 SITE_URL = os.environ.get("SITE_URL", "https://grundschutz-docs.de").rstrip("/")
 
 PARAM_RE = re.compile(r"\{\{\s*insert:\s*param,\s*([a-zA-Z0-9._-]+)\s*\}\}")
+
+# Fingerprint (title + statement) per mapping target UUID, see check_mapping_uuids().
+MAPPING_STATE_FILE = Path(os.environ.get("GRUNDSCHUTZPP_MAPPING_STATE", REPO_ROOT / "data" / "mapping-uuids.json"))
+# Target UUIDs known to be absent from the catalog. Any other one stops the export.
+KNOWN_MISSING_UUIDS = {"b7831de9-e3ff-4c82-b6d0-75a90f3f50df": "VRB.1.2"}
 
 LICENSE_NOTICE = "CC BY-SA 4.0 © BSI-Bund"
 CATALOG_REPO = "BSI-Bund/Stand-der-Technik-Bibliothek"
@@ -187,21 +193,64 @@ def build_control_index(catalog):
     return index
 
 
-def build_predecessor_index(mapping_data):
-    index = {}
+def target_uuid(mapping):
+    return next((p["value"] for p in mapping["targets"][0].get("props", []) if p.get("name") == "oscal_uuid"), None)
+
+
+def mapping_entries(mapping_data):
     for group in mapping_data["mapping-collection"]["mappings"]:
         for m in group.get("maps", []):
-            rel = m.get("relationship")
-            sources = m.get("sources", [])
-            targets = m.get("targets", [])
-            if not sources or not targets or not rel:
-                continue
-            old_id = sources[0].get("id-ref")
-            new_id = targets[0].get("id-ref")
-            if not old_id or not new_id:
-                continue
-            index.setdefault(new_id, []).append((old_id, rel))
+            if m.get("sources") and m.get("targets") and m.get("relationship"):
+                yield m
+
+
+def build_predecessor_index(mapping_data, catalog):
+    """current control ID -> [(old ID, relationship)].
+
+    Targets are matched by UUID (oscal_uuid in the mapping = alt-identifier in the catalog), never by
+    ID: the BSI reassigned IDs after the mapping file was created, so the same ID can now name a
+    different requirement.
+    """
+    id_by_uuid = {prop_value(c, "alt-identifier"): c["id"] for g in catalog["groups"] for c in collect_controls(g)}
+    index, missing = {}, {}
+    for m in mapping_entries(mapping_data):
+        uuid = target_uuid(m)
+        new_id = id_by_uuid.get(uuid)
+        if new_id is None:
+            if uuid not in KNOWN_MISSING_UUIDS:
+                missing[uuid] = m["targets"][0].get("id-ref")
+            continue
+        index.setdefault(new_id, []).append((m["sources"][0]["id-ref"], m["relationship"]))
+    if missing:
+        listed = ", ".join(f"{i} ({u})" for u, i in list(missing.items())[:10])
+        raise SystemExit(f"Mapping: {len(missing)} target UUIDs newly missing from the catalog: {listed}")
     return index
+
+
+def check_mapping_uuids(mapping_data, catalog, state_file):
+    """Stops if the title and statement of a mapping target now appear under a different UUID.
+
+    The UUID would then no longer name the same requirement. The state file is only rewritten
+    after the check passes.
+    """
+    targets = {target_uuid(m) for m in mapping_entries(mapping_data)}
+    prints = {}
+    for group in catalog["groups"]:
+        for c in collect_controls(group):
+            content = c.get("title", "") + "\n" + PARAM_RE.sub("", part_text(c, "statement") or "")
+            prints[prop_value(c, "alt-identifier")] = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+    if state_file.exists():
+        now = {}
+        for uuid, fingerprint in prints.items():
+            now.setdefault(fingerprint, set()).add(uuid)
+        moved = sorted(u for u, f in json.loads(state_file.read_text()).items() if now.get(f) and u not in now[f])
+        if moved:
+            raise SystemExit(
+                f"Mapping: content of {len(moved)} targets now appears under a different UUID: "
+                f"{', '.join(moved[:10])}. Review, then delete {state_file.name} and export again."
+            )
+    state = {u: prints[u] for u in sorted(t for t in targets if t in prints)}
+    state_file.write_text(json.dumps(state, indent="\t") + "\n")
 
 
 def baustein_id_from_itgs_id(itgs_id):
@@ -285,7 +334,8 @@ def export():
     basethreats_by_id = load_basethreats()
     tags_by_id = load_tags()
     mapping_data = json.loads(MAPPING_FILE.read_text())
-    predecessor_index = build_predecessor_index(mapping_data)
+    check_mapping_uuids(mapping_data, catalog, MAPPING_STATE_FILE)
+    predecessor_index = build_predecessor_index(mapping_data, catalog)
     baustein_links = json.loads(BAUSTEINE_LINKS_FILE.read_text())["bausteine"]
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

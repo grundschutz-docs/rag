@@ -36,6 +36,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Tests
+        run: python3 -B -m unittest discover -s tests
+
       - name: Export JSONL from the upstream catalog
         # export.py is pure stdlib, no install step needed.
         env:
@@ -52,6 +55,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/grundschutzpp-controls.jsonl
+          git add data/grundschutzpp-controls.jsonl data/mapping-uuids.json
           git diff --cached --quiet || git commit -m "Sync export with upstream Grundschutz++ catalog"
           git push

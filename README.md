@@ -129,6 +129,8 @@ One JSON object per line, one line per control/requirement (1000 total — every
 
 `index.py` embeds the `text` field and stores the whole record as the Qdrant point's payload. Use `text` as-is, or build your own composition from the raw fields (for example fold `tags` into the embedded text for better keyword alignment). Because the payload holds all fields, Qdrant filters can use them (`modal_verb`, `sec_level`, …).
 
+**Correction (3 December 2026):** earlier exports matched the mapping by requirement ID. The BSI has since reassigned IDs, so some `predecessors` were attached to the wrong requirement and others were missing. They are now matched by UUID. If you indexed an earlier file, run `./run.sh` again (or your own import) so the stored payload is replaced. Details in [this finding](https://grundschutz-docs.de/befunde/vergleich-falsche-ziele-nach-neuvergabe/) (German).
+
 `predecessors` comes from the BSI's mapping file between the old and the new catalog. That file is marked `status: draft` by the BSI, and 17 Bausteine have no mapping yet. [The finding](https://grundschutz-docs.de/befunde/mapping-datei-ist-entwurf/) (German) has the details.
 
 ## Configuration
