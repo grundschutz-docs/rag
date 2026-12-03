@@ -1,0 +1,15 @@
+name: Bug or wrong data
+description: A script fails, or a record in the dataset is wrong
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Requirement ID or command
+  - type: input
+    attributes:
+      label: Commit or date of the dataset

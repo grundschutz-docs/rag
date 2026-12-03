@@ -162,6 +162,10 @@ python3 export.py
 - It is not a finished chatbot, it is the data foundation for one. There is no demo.
 - The search returns similar requirements, not answers. Whatever an assistant built on it says is not a statement by the BSI and not legal advice. The original catalog is always authoritative.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
+
 ## Licensing
 
 - **Code** in this repo: MIT (see `LICENSE`).
