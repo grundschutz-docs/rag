@@ -54,25 +54,21 @@ cp .env.example .env   # point it at your Qdrant and embedding server, or leave 
 
 ## How it works
 
-```
-BSI-Bund/Stand-der-      export.py         data/grundschutzpp-
-Technik-Bibliothek  ───▶  (daily CI)   ───▶  controls.jsonl
-                          OSCAL → JSONL      (committed to this repo)
-                                                      │
-                                                      ▼
-                                              run.sh → index.py
-                                                      │
-                                 POST {EMBEDDING_BASE_URL}/embeddings
-                          ┌───────────────┬───────────┴───────┐
-                          ▼               ▼                   ▼
-                       Ollama           vLLM        OpenAI / any other API
-                          └───────────────┴───────────┬───────┘
-                                                      ▼
-                                         Qdrant (local or Cloud --
-                                         same client, just a different URL)
-                                                      │
-                                                      ▼
-                                    query.sh "<your question>"
+```mermaid
+flowchart TD
+    BSI[("BSI Stand-der-Technik-Bibliothek<br/>OSCAL JSON")]
+    EXP["export.py<br/>runs daily in CI"]
+    JSONL[("data/grundschutzpp-controls.jsonl<br/>committed to this repo")]
+    IDX["run.sh → index.py"]
+    EMB["Embedding API<br/>Ollama, vLLM, OpenAI or compatible"]
+    QD[("Qdrant<br/>local or Cloud")]
+    Q["query.sh with your question"]
+
+    BSI --> EXP --> JSONL --> IDX
+    IDX <-->|"text / vectors"| EMB
+    IDX -->|"vectors + records"| QD
+    EMB <-->|"question / vector"| Q
+    QD <-->|"vector / nearest requirements"| Q
 ```
 
 1. **The BSI publishes the catalog** as OSCAL JSON in the public Stand-der-Technik-Bibliothek repository. That is the only source.
