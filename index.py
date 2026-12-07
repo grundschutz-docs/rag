@@ -12,13 +12,14 @@ import logging
 import os
 import sys
 import time
-import uuid
 
 import requests
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 from tqdm import tqdm
+
+from prune import point_id_for, stale_point_ids, too_many
 
 CONFIG_FILENAME = ".env"
 LEGACY_CONFIG_FILENAME = "index.conf"
@@ -37,9 +38,6 @@ DEFAULT_MODEL = "bge-m3"
 # the run to the local Ollama instead of OpenAI.
 REMOVED_SETTINGS = ("EMBEDDING_PROVIDER", "OLLAMA_URL", "OPENAI_API_KEY")
 
-# Fixed once, used for every point ID this script ever creates -- not meant
-# to match any other project's namespace, just needs to stay constant here.
-NAMESPACE = uuid.UUID("9b6c3a1e-2f8d-4b7a-9e3c-1a5f7d2b6e40")
 DEFAULT_JSONL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "grundschutzpp-controls.jsonl")
 
 
@@ -92,10 +90,6 @@ def add_embedding_args(p: argparse.ArgumentParser):
     p.add_argument("--embedding-model", default=os.environ.get("EMBEDDING_MODEL") or DEFAULT_MODEL)
 
 
-def point_id_for(control_id: str) -> str:
-    return str(uuid.uuid5(NAMESPACE, control_id))
-
-
 def check_collection_dim(client: QdrantClient, name: str, dim: int, model: str):
     """A collection fixes its vector size when created. Another model usually returns another size."""
     vectors = client.get_collection(name).config.params.vectors
@@ -116,6 +110,29 @@ def ensure_collection(client: QdrantClient, name: str, dim: int, model: str):
         vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE),
     )
     log.info("created collection %s (dim=%d, cosine)", name, dim)
+
+
+def prune(client: QdrantClient, name: str, records: list[dict], force: bool):
+    """Removes the points of controls that are no longer in the file (upsert alone never does)."""
+    points, offset = [], None
+    while True:
+        page, offset = client.scroll(collection_name=name, limit=1000, offset=offset, with_payload=["id"], with_vectors=False)
+        points.extend((p.id, p.payload) for p in page)
+        if offset is None:
+            break
+    current = {r["id"] for r in records}
+    stale = stale_point_ids(points, current)
+    if not stale:
+        return
+    if too_many(len(stale), len(current)) and not force:
+        log.warning(
+            "not removing anything: %d points are not in the file, which has only %d controls. "
+            "If the file is complete and these points should go, run again with --force-prune.",
+            len(stale), len(current),
+        )
+        return
+    client.delete(collection_name=name, points_selector=qm.PointIdsList(points=stale), wait=True)
+    log.info("removed %d point(s) of controls that are no longer in the file", len(stale))
 
 
 def run(args: argparse.Namespace):
@@ -141,6 +158,10 @@ def run(args: argparse.Namespace):
 
     log.info("done: %d controls embedded with '%s' and upserted into '%s'", len(records), args.embedding_model, args.collection)
 
+    # Only after every upsert worked: a run that fails halfway removes nothing.
+    if not args.no_prune:
+        prune(client, args.collection, records, force=args.force_prune)
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -150,6 +171,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--qdrant-api-key", default=os.environ.get("QDRANT_API_KEY", ""))
     add_embedding_args(p)
     p.add_argument("--batch-size", type=int, default=int(os.environ.get("BATCH_SIZE", 32)))
+    pruning = p.add_mutually_exclusive_group()
+    pruning.add_argument("--no-prune", action="store_true", help="keep points of controls that are no longer in the file")
+    pruning.add_argument("--force-prune", action="store_true", help="remove them even if they are more than 10%% of the file")
     warn_about_old_config()
     return p.parse_args()
 

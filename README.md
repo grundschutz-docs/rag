@@ -74,7 +74,7 @@ flowchart TD
 1. **The BSI publishes the catalog** as OSCAL JSON in the public Stand-der-Technik-Bibliothek repository. That is the only source.
 2. **`export.py` turns it into lines.** It runs daily in CI and needs only Python's standard library. It writes one line per requirement, resolves threats and tags into plain text, attaches the links to the old requirements, and joins title, verb, requirement and guidance into one `text` block that can be embedded as it is. It never touches an embedding model or Qdrant.
 3. **The JSONL file is committed here**, with no embeddings baked in. You choose the model, and the file stays useful for any other tool.
-4. **`run.sh` embeds and indexes.** Each `text` block becomes a vector, a row of numbers that represents its meaning. Vector and full record are stored in Qdrant. The point ID derives from the control ID, so re-running after a catalog update overwrites entries in place instead of duplicating them.
+4. **`run.sh` embeds and indexes.** Each `text` block becomes a vector, a row of numbers that represents its meaning. Vector and full record are stored in Qdrant. The point ID derives from the control ID, so re-running after a catalog update overwrites entries in place instead of duplicating them. After all entries are written, it removes those of controls that are no longer in the file. It only touches points it created itself, so other data in the same collection stays. If more than 10 % of the file's size would go, it removes nothing and says so (`--force-prune` removes them anyway, `--no-prune` turns the clean-up off).
 5. **`query.sh` searches.** The question is embedded with the same model, and Qdrant returns the nearest requirements.
 
 ## Running it yourself
