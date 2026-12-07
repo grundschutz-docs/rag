@@ -307,6 +307,8 @@ def build_record(control, control_index, params_by_id, basethreats_by_id, tags_b
 
     return {
         "id": control_id,
+        # The BSI's permanent identifier. IDs have been reassigned, the UUID is how to notice.
+        "uuid": prop_value(control, "alt-identifier"),
         "title": title,
         "group_id": group_id,
         "group_title": group_title,

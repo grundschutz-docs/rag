@@ -96,6 +96,7 @@ One JSON object per line, one line per control/requirement (every node in the ca
 ```json
 {
   "id": "NOT.4.10",
+  "uuid": "c272387e-88de-4794-a223-c502c136a501",
   "title": "Getrennte Aufbewahrung",
   "modal_verb": "SOLLTE",
   "sec_level": "normal-SdT",
@@ -109,7 +110,8 @@ One JSON object per line, one line per control/requirement (every node in the ca
 
 | Field | Description |
 |---|---|
-| `id` | Control ID, e.g. `"GC.1.1"` |
+| `id` | Control ID, e.g. `"GC.1.1"`. The BSI has reassigned IDs before |
+| `uuid` | The catalog's `alt-identifier`. Link on this if your reference has to survive a reassigned ID |
 | `title` | Control title |
 | `group_id`, `group_title` | The practice it belongs to, e.g. `"GC"`, `"Governance und Compliance"` |
 | `modal_verb` | `"MUSS"` / `"SOLLTE"` / `"KANN"` |
