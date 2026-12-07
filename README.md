@@ -7,7 +7,7 @@
 
 # grundschutz-docs/rag
 
-The BSI's Grundschutz++ catalog as data a language model can search: one JSONL file with all 1000 requirements, and a script that embeds it into [Qdrant](https://qdrant.tech). Works with any OpenAI-compatible embedding server, local or hosted, so it can run entirely on your own hardware.
+The BSI's Grundschutz++ catalog as data a language model can search: one JSONL file with every requirement of the catalog, and a script that embeds it into [Qdrant](https://qdrant.tech). Works with any OpenAI-compatible embedding server, local or hosted, so it can run entirely on your own hardware.
 
 This is the data pipeline behind [grundschutz-docs.de](https://grundschutz-docs.de), the readable rendering of the same catalog. It is for people who want to build their own RAG, chatbot or search on top of the catalog instead of reading the site. What you can build with it, and what you still have to build yourself, is on the [RAG page](https://grundschutz-docs.de/en/rag/) of the site ([Deutsch](https://grundschutz-docs.de/rag/)).
 
@@ -26,7 +26,7 @@ The BSI publishes Grundschutz++ in [OSCAL](https://pages.nist.gov/OSCAL/), a mac
 | Format | PDF, Word, DocBook XML, one document per Baustein | OSCAL JSON, one catalog |
 | Unit | Document structure of chapters and running text | Every requirement is its own entry with its own text |
 | Properties | Level and roles as abbreviations in the text | `MUSS`/`SOLLTE`/`KANN`, security level, effort 0–5, threats and tags are fields |
-| Identifier | Baustein ID, references in running text | Stable ID that stays when the wording changes |
+| Identifier | Baustein ID, references in running text | An ID per requirement, plus a UUID in the catalog. IDs have been reassigned before. |
 | Version | One edition, last in 2023 | Versioned, every change can be traced |
 | License | Free downloads for non-commercial purposes only; any further use needs the BSI's prior consent | CC BY-SA 4.0: redistribution and commercial use allowed, with attribution |
 
@@ -91,7 +91,7 @@ The embedding server is only an address in `.env`, so moving between these is a 
 
 ## The data: `data/grundschutzpp-controls.jsonl`
 
-One JSON object per line, one line per control/requirement (1000 total — every node in the catalog carries its own statement, including ones with sub-requirements, not just leaves).
+One JSON object per line, one line per control/requirement (every node in the catalog carries its own statement, including ones with sub-requirements, not just leaves).
 
 ```json
 {
