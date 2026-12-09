@@ -19,7 +19,7 @@ def catalog(*controls):
 
 def mapping(*targets):
     maps = [{"relationship": "equal-to", "sources": [{"id-ref": f"OLD.{n}"}],
-             "targets": [{"id-ref": i, "props": [{"name": "oscal_uuid", "value": u}]}]}
+             "targets": [{"id-ref": i, "props": [{"name": "alt-identifier", "value": u}] if u else []}]}
             for n, (i, u) in enumerate(targets)]
     return {"mapping-collection": {"mappings": [{"maps": maps}]}}
 
@@ -36,12 +36,24 @@ class Predecessors(unittest.TestCase):
         self.assertEqual(export.build_predecessor_index(mapping(("G.1", "uuid-a")), cat), {"G.2": [("OLD.0", "equal-to")]})
 
     def test_new_missing_uuid_stops(self):
-        with self.assertRaisesRegex(SystemExit, "newly missing"):
+        with self.assertRaisesRegex(SystemExit, "1 targets cannot be matched"):
             export.build_predecessor_index(mapping(("G.1", "uuid-x")), catalog(control("G.1", "uuid-b", "B")))
 
-    def test_known_missing_uuid_is_skipped_even_if_the_id_is_reused(self):
-        known, old = next(iter(export.KNOWN_MISSING_UUIDS.items()))
-        self.assertEqual(export.build_predecessor_index(mapping((old, known)), catalog(control(old, "uuid-b", "B"))), {})
+    def test_known_target_without_uuid_is_skipped(self):
+        old = next(iter(export.KNOWN_TARGETS_WITHOUT_UUID))
+        self.assertEqual(export.build_predecessor_index(mapping((old, None)), catalog(control("G.1", "uuid-b", "B"))), {})
+
+    def test_known_target_without_uuid_stops_once_the_id_exists(self):
+        old = next(iter(export.KNOWN_TARGETS_WITHOUT_UUID))
+        with self.assertRaisesRegex(SystemExit, "cannot be matched"):
+            export.build_predecessor_index(mapping((old, None)), catalog(control(old, "uuid-b", "B")))
+
+    def test_renamed_property_counts_every_target(self):
+        m = mapping(("G.1", "uuid-a"), ("G.2", "uuid-b"))
+        for entry in m["mapping-collection"]["mappings"][0]["maps"]:
+            entry["targets"][0]["props"][0]["name"] = "something-else"
+        with self.assertRaisesRegex(SystemExit, "2 targets cannot be matched"):
+            export.build_predecessor_index(m, catalog(control("G.1", "uuid-a", "A")))
 
     def test_swapped_uuids_stop_and_keep_the_state(self):
         m = mapping(("G.1", "uuid-a"), ("G.2", "uuid-b"))

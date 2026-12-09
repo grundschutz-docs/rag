@@ -46,8 +46,9 @@ PARAM_RE = re.compile(r"\{\{\s*insert:\s*param,\s*([a-zA-Z0-9._-]+)\s*\}\}")
 
 # Fingerprint (title + statement) per mapping target UUID, see check_mapping_uuids().
 MAPPING_STATE_FILE = Path(os.environ.get("GRUNDSCHUTZPP_MAPPING_STATE", REPO_ROOT / "data" / "mapping-uuids.json"))
-# Target UUIDs known to be absent from the catalog. Any other one stops the export.
-KNOWN_MISSING_UUIDS = {"b7831de9-e3ff-4c82-b6d0-75a90f3f50df": "VRB.1.2"}
+# Target IDs the mapping file names without a UUID and the catalog does not have. Any other target that
+# cannot be matched by UUID stops the export.
+KNOWN_TARGETS_WITHOUT_UUID = {"VRB.1.2"}
 
 LICENSE_NOTICE = "CC BY-SA 4.0 © BSI-Bund"
 CATALOG_REPO = "BSI-Bund/Stand-der-Technik-Bibliothek"
@@ -194,7 +195,8 @@ def build_control_index(catalog):
 
 
 def target_uuid(mapping):
-    return next((p["value"] for p in mapping["targets"][0].get("props", []) if p.get("name") == "oscal_uuid"), None)
+    """Same property name as in the catalog. The mapping file called it oscal_uuid before version 2."""
+    return next((p["value"] for p in mapping["targets"][0].get("props", []) if p.get("name") == "alt-identifier"), None)
 
 
 def mapping_entries(mapping_data):
@@ -207,23 +209,25 @@ def mapping_entries(mapping_data):
 def build_predecessor_index(mapping_data, catalog):
     """current control ID -> [(old ID, relationship)].
 
-    Targets are matched by UUID (oscal_uuid in the mapping = alt-identifier in the catalog), never by
+    Targets are matched by UUID (alt-identifier in both files), never by
     ID: the BSI reassigned IDs after the mapping file was created, so the same ID can now name a
     different requirement.
     """
     id_by_uuid = {prop_value(c, "alt-identifier"): c["id"] for g in catalog["groups"] for c in collect_controls(g)}
-    index, missing = {}, {}
+    index, unmatched = {}, set()
     for m in mapping_entries(mapping_data):
         uuid = target_uuid(m)
         new_id = id_by_uuid.get(uuid)
         if new_id is None:
-            if uuid not in KNOWN_MISSING_UUIDS:
-                missing[uuid] = m["targets"][0].get("id-ref")
+            named = m["targets"][0].get("id-ref")
+            known = uuid is None and named in KNOWN_TARGETS_WITHOUT_UUID and named not in id_by_uuid.values()
+            if not known:
+                unmatched.add((named, uuid or "no UUID"))
             continue
         index.setdefault(new_id, []).append((m["sources"][0]["id-ref"], m["relationship"]))
-    if missing:
-        listed = ", ".join(f"{i} ({u})" for u, i in list(missing.items())[:10])
-        raise SystemExit(f"Mapping: {len(missing)} target UUIDs newly missing from the catalog: {listed}")
+    if unmatched:
+        listed = ", ".join(f"{i} ({u})" for i, u in sorted(unmatched)[:10])
+        raise SystemExit(f"Mapping: {len(unmatched)} targets cannot be matched by UUID: {listed}")
     return index
 
 
@@ -233,7 +237,7 @@ def check_mapping_uuids(mapping_data, catalog, state_file):
     The UUID would then no longer name the same requirement. The state file is only rewritten
     after the check passes.
     """
-    targets = {target_uuid(m) for m in mapping_entries(mapping_data)}
+    targets = {target_uuid(m) for m in mapping_entries(mapping_data)} - {None}
     prints = {}
     for group in catalog["groups"]:
         for c in collect_controls(group):
