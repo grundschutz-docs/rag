@@ -341,6 +341,22 @@ def build_record(control, control_index, params_by_id, basethreats_by_id, tags_b
     }
 
 
+def unchanged_generated_at(path, records):
+    """generated_at of the existing file if its records, apart from generated_at, equal the new ones.
+
+    The export ran daily and stamped every record with the time of the run, so each run rewrote all lines
+    even when the catalog had not changed (December 2026: four bot commits in a row, generated_at the only
+    difference). Keeping the old stamp for unchanged content leaves the file byte-identical, and the field
+    now says when the content last changed.
+    """
+    if not path.exists():
+        return None
+    old = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    stamps = {r.pop("generated_at", None) for r in old}
+    new = [{k: v for k, v in r.items() if k != "generated_at"} for r in records]
+    return stamps.pop() if len(stamps) == 1 and old == new else None
+
+
 def export():
     data = json.loads(CATALOG_FILE.read_text())
     catalog = data["catalog"]
@@ -352,19 +368,19 @@ def export():
     check_mapping_uuids(mapping_data, catalog, MAPPING_STATE_FILE)
     predecessor_index = build_predecessor_index(mapping_data, catalog)
     baustein_links = json.loads(BAUSTEINE_LINKS_FILE.read_text())["bausteine"]
-    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    records = [
+        build_record(control, control_index, params_by_id, basethreats_by_id, tags_by_id, predecessor_index, baustein_links, None)
+        for group in catalog.get("groups", [])
+        for control in collect_controls(group)
+    ]
+    generated_at = unchanged_generated_at(OUT_FILE, records) or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
     with OUT_FILE.open("w", encoding="utf-8") as f:
-        for group in catalog.get("groups", []):
-            for control in collect_controls(group):
-                record = build_record(
-                    control, control_index, params_by_id, basethreats_by_id,
-                    tags_by_id, predecessor_index, baustein_links, generated_at,
-                )
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-                count += 1
+        for record in records:
+            record["generated_at"] = generated_at
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    count = len(records)
 
     src = catalog_source(catalog)
     print(f"Wrote {count} controls to {OUT_FILE}")
