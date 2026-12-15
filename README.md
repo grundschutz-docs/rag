@@ -123,7 +123,7 @@ One JSON object per line, one line per control/requirement (every node in the ca
 | `statement`, `guidance` | Raw requirement prose and explanatory text |
 | `text` | Statement + guidance pre-composed into one block, ready to embed as-is |
 | `source_url` | Canonical link back to the live, readable page |
-| `license`, `catalog_source`, `generated_at` | Provenance |
+| `license`, `catalog_source`, `generated_at` | Provenance; `generated_at` is when the content last changed, not when the export last ran |
 
 `index.py` embeds the `text` field and stores the whole record as the Qdrant point's payload. Use `text` as-is, or build your own composition from the raw fields (for example fold `tags` into the embedded text for better keyword alignment). Because the payload holds all fields, Qdrant filters can use them (`modal_verb`, `sec_level`, …).
 
