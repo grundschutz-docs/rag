@@ -213,7 +213,14 @@ def build_predecessor_index(mapping_data, catalog):
     ID: the BSI reassigned IDs after the mapping file was created, so the same ID can now name a
     different requirement.
     """
-    id_by_uuid = {prop_value(c, "alt-identifier"): c["id"] for g in catalog["groups"] for c in collect_controls(g)}
+    # Only controls that have a UUID: otherwise a control without one would sit under the key None, and every
+    # mapping target without a UUID (16 for VRB.1.2 today) would silently attach to it.
+    id_by_uuid = {
+        uuid: c["id"]
+        for g in catalog["groups"]
+        for c in collect_controls(g)
+        if (uuid := prop_value(c, "alt-identifier"))
+    }
     index, unmatched = {}, set()
     for m in mapping_entries(mapping_data):
         uuid = target_uuid(m)
@@ -242,7 +249,9 @@ def check_mapping_uuids(mapping_data, catalog, state_file):
     for group in catalog["groups"]:
         for c in collect_controls(group):
             content = c.get("title", "") + "\n" + PARAM_RE.sub("", part_text(c, "statement") or "")
-            prints[prop_value(c, "alt-identifier")] = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+            uuid = prop_value(c, "alt-identifier")
+            if uuid:
+                prints[uuid] = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
     if state_file.exists():
         now = {}
         for uuid, fingerprint in prints.items():
