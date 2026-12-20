@@ -184,9 +184,10 @@ Keep `EMBEDDING_API_KEY` in `.env` rather than passing `--api-key`, so the key d
 
 ## Regenerating the export yourself
 
-You only need this if you don't trust the committed `data/grundschutzpp-controls.jsonl` or want to check it. `export.py` is pure stdlib (no install step) and reads the released state from a local checkout of [`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog) next to this repository (`../Grundschutz-Catalog`), or from the folder in `GRUNDSCHUTZPP_FREIGABE` (see `.env.example`), as `.github/workflows/export.yml` does in CI. It reads only the files in `freigabe-bedarf.json` and stops if any of them differs from what catalog released.
+You only need this if you don't trust the committed `data/grundschutzpp-controls.jsonl` or want to check it. `export.py` is pure stdlib (no install step) and reads the released state from a local checkout of [`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog) next to this repository (`../Grundschutz-Catalog`), or from the folder in `GRUNDSCHUTZPP_FREIGABE` (see `.env.example`), as `.github/workflows/export.yml` does in CI. It reads only the files in `freigabe-bedarf.json` and stops if any of them differs from what catalog released. The folder holds the released state of whatever catalog commit you checked out; for the current one, use `main`. The reader refuses to run on Windows, since Python there cannot open files without following links.
 
 ```bash
+git clone https://github.com/grundschutz-docs/catalog.git ../Grundschutz-Catalog
 python3 export.py
 ```
 

@@ -17,6 +17,9 @@ import read_freigabe  # noqa: E402  (reader/, put on the path by export)
 # A checkout of catalog: in CI the workflow passes it, locally the sibling folder is used if it exists.
 CATALOG = Path(os.environ.get("CATALOG_CHECKOUT", ROOT.parent / "Grundschutz-Catalog"))
 FOLDER = CATALOG / "conformance" / "states" / "freigabe"
+# Where CI names a checkout, it must be there: a test skipped for a missing folder would pass silently.
+if os.environ.get("CATALOG_CHECKOUT") and not (CATALOG / ".git").exists():
+    raise RuntimeError(f"CATALOG_CHECKOUT={CATALOG} is set, but there is no checkout of grundschutz-docs/catalog")
 
 
 class Need(unittest.TestCase):
@@ -24,6 +27,12 @@ class Need(unittest.TestCase):
         need = read_freigabe.read_need(str(export.NEED_FILE))
         used = {export.CATALOG_PATH, export.MAPPING_PATH, export.BASETHREATS_PATH, export.TAGS_PATH}
         self.assertEqual(set(need), used)
+
+    def test_old_variables_stop_the_export(self):
+        with mock.patch.dict(os.environ, {"GRUNDSCHUTZPP_CATALOG": "/somewhere/catalog.json"}):
+            with self.assertRaises(SystemExit) as cm:
+                export.read_released_state()
+        self.assertIn("no longer read", str(cm.exception))
 
     def test_records_name_the_released_state(self):
         control = {"id": "G.1", "title": "A", "parts": [{"name": "statement", "prose": "A."}]}
