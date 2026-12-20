@@ -13,14 +13,15 @@ on:
   workflow_dispatch:
   # A change to this workflow runs the export without committing before it is merged.
   pull_request:
-    paths: ['.github/workflows/export.yml', 'export.py', 'freigabe-bedarf.json', 'reader/**']
+    paths: ['.github/workflows/export.yml', 'export.py', 'freigabe-bedarf.json', 'reader/**', 'data/bsi-kompendium-2023-bausteine.json', 'data/mapping-uuids.json']
 
 permissions:
   contents: read
 
 # A manual run landing on top of the hourly one would otherwise push the same branch from two directions at once.
+# Pull request runs get their own group: they must not hold up or replace a waiting run of main.
 concurrency:
-  group: export-catalog
+  group: export-catalog-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
 
 jobs:
   export:
@@ -73,7 +74,9 @@ jobs:
       # requests only, installed on docs and rag). main is protected by a ruleset: every person goes through a
       # pull request, the app is the only actor allowed to push directly.
       - name: Token of the sync app
-        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
+        # Only on main: a manual run can be started on any branch, and pushing that branch's HEAD to main would skip
+        # every review.
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -81,7 +84,7 @@ jobs:
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
 
       - name: Commit and push
-        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         # Direct commit, not a PR like grundschutz-docs/docs' sync: a mechanical transform (OSCAL JSON -> JSONL) of a
         # state a person released in catalog. export.py checks every record before it writes (check_records) and
         # keeps generated_at for unchanged content, so this commits only real changes.
@@ -90,6 +93,7 @@ jobs:
           CATALOG: ${{ steps.export.outputs.catalog }}
         run: |
           read -r kennung bsi <<< "$(python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); print(r["freigabe"], r["bsi_commit"])' data/grundschutzpp-controls.jsonl)"
+          [ -n "$kennung" ] && [ -n "$bsi" ] || { echo "::error::the export names no released state"; exit 1; }
           git config user.name "grundschutz-docs-sync[bot]"
           git config user.email "369548658+grundschutz-docs-sync[bot]@users.noreply.github.com"
           git commit -m "chore(data): update the export from the released catalog state" \
@@ -100,7 +104,7 @@ jobs:
   # repository, and the export would stay green on an old state. GitHub drops hourly schedules now and then, and
   # disables them after 60 days without activity, so the limit is a day, not an hour.
   lebenszeichen:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -113,7 +117,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           last=$(gh api "repos/grundschutz-docs/catalog/actions/workflows/freigabe.yml/runs?branch=main&status=success&per_page=1" \
-            --jq '.workflow_runs[0].updated_at // empty')
+            --jq '.workflow_runs[0].run_started_at // empty')
           if [ -z "$last" ]; then echo "hours=unknown" >> "$GITHUB_OUTPUT"; exit 0; fi
           hours=$(( ($(date +%s) - $(date -d "$last" +%s)) / 3600 ))
           echo "Last successful gate run: $last ($hours hours ago)"
@@ -123,7 +127,7 @@ jobs:
   # signs of life of catalog's gate.
   report:
     needs: [export, lebenszeichen]
-    if: always() && github.event_name != 'pull_request'
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -138,7 +142,9 @@ jobs:
         run: |
           # issue <title> <ok> <body>: open once and comment only when the body changes; close when ok.
           issue() {
-            open=$(gh issue list --state open --search "\"$1\" in:title" --json number --jq '.[0].number // empty')
+            # Exactly this title, opened by this workflow: a person's issue with a similar title is never touched.
+            open=$(gh issue list --state open --search "\"$1\" in:title" --json number,title,author \
+              --jq "[.[] | select(.title == \"$1\" and .author.login == \"app/github-actions\")] | .[0].number // empty")
             if [ "$2" = ok ]; then
               [ -z "$open" ] || gh issue close "$open" --comment "This run passed: $RUN_URL"
               return 0

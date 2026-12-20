@@ -465,8 +465,17 @@ def unchanged_generated_at(path, records):
     return stamps.pop() if len(stamps) == 1 and old == new else None
 
 
+# Variables of the time when the export read the BSI's repository directly. Ignoring them silently would let a local
+# run read something else than the person setting them expects.
+OLD_VARIABLES = ("GRUNDSCHUTZPP_CATALOG", "GRUNDSCHUTZPP_BASETHREATS", "GRUNDSCHUTZPP_TAGS", "GRUNDSCHUTZPP_MAPPING")
+
+
 def read_released_state():
     """The files of freigabe-bedarf.json from the released state, checked, or stop without writing anything."""
+    old = [v for v in OLD_VARIABLES if os.environ.get(v)]
+    if old:
+        raise SystemExit(f"Export stopped: {', '.join(old)} are no longer read. The export reads a released state of "
+                         "grundschutz-docs/catalog; set GRUNDSCHUTZPP_FREIGABE to its folder (see .env.example).")
     try:
         return read_freigabe.read_state(str(FREIGABE_DIR), read_freigabe.read_need(str(NEED_FILE)))
     except read_freigabe.Refused as e:
