@@ -19,9 +19,10 @@ permissions:
   contents: read
 
 # A manual run landing on top of the hourly one would otherwise push the same branch from two directions at once.
-# Pull request runs get their own group: they must not hold up or replace a waiting run of main.
+# Runs of other refs (pull requests, a manual run on a branch) get their own group: they must not hold up or replace a
+# waiting run of main.
 concurrency:
-  group: export-catalog-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: export-catalog-${{ github.ref }}
 
 jobs:
   export:
@@ -134,17 +135,23 @@ jobs:
         # Direct commit, not a PR like grundschutz-docs/docs' sync: a mechanical transform (OSCAL JSON -> JSONL) of a
         # state a person released in catalog. export.py checks every record before it writes (check_records) and
         # keeps generated_at for unchanged content, so this commits only real changes.
+        # The token goes to the push alone, not to every command of the step; Python runs isolated (-I), so no module
+        # from the working directory can be imported.
         env:
           TOKEN: ${{ steps.app-token.outputs.token }}
           CATALOG: ${{ needs.export.outputs.catalog }}
         run: |
-          read -r kennung bsi <<< "$(python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); print(r["freigabe"], r["bsi_commit"])' data/grundschutzpp-controls.jsonl)"
+          token=$TOKEN; unset TOKEN
+          read -r kennung bsi <<< "$(python3 -I -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); print(r["freigabe"], r["bsi_commit"])' data/grundschutzpp-controls.jsonl)"
           [ -n "$kennung" ] && [ -n "$bsi" ] || { echo "::error::the export names no released state"; exit 1; }
           git config user.name "grundschutz-docs-sync[bot]"
           git config user.email "369548658+grundschutz-docs-sync[bot]@users.noreply.github.com"
           git commit -m "chore(data): update the export from the released catalog state" \
             -m "Released state $kennung (BSI commit $bsi), read from grundschutz-docs/catalog at $CATALOG."
-          git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          if ! git push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main; then
+            echo "::error::the push was refused; if main moved since the export, the next hourly run exports again"
+            exit 1
+          fi
 
   # Signs of life of catalog's gate: if its last successful run is older than a day, no new BSI state can reach this
   # repository, and the export would stay green on an old state. GitHub drops hourly schedules now and then, and
@@ -207,7 +214,7 @@ jobs:
           if [ "$EXPORT" = success ] && { [ "$PUSH" = success ] || [ "$PUSH" = skipped ]; }; then
             issue "Export catalog failed" ok ""
           else
-            issue "Export catalog failed" bad "$(printf 'The hourly export failed: %s\n\nThe export stopped (export: %s, push: %s). Nothing was committed; the last good export stays. If the released state of grundschutz-docs/catalog was refused, the log names the file and the check.\n' "$RUN_URL" "$EXPORT" "$PUSH")"
+            issue "Export catalog failed" bad "$(printf 'The hourly export failed: %s\n\nThe export stopped (export: %s, push: %s). Nothing was committed; the last good export stays. A refused push usually means that main moved during the run; the next run exports again. If the released state of grundschutz-docs/catalog was refused, the log names the file and the check.\n' "$RUN_URL" "$EXPORT" "$PUSH")"
           fi
           # The age goes into the first line, which the comparison leaves out: the hours alone are no new reason.
           case "$AGE" in
