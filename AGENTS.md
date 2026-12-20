@@ -7,11 +7,14 @@ Data pipeline of grundschutz-docs.de: `export.py` turns the BSI's Grundschutz++ 
 ## Commands
 
 - Tests: `python3 -m unittest discover -s tests`
-- Export: `python3 export.py` (inputs via the `GRUNDSCHUTZPP_*` variables, see `.env.example`)
+- Export: `python3 export.py` (reads the released state of `grundschutz-docs/catalog`, see `.env.example`)
 
 ## Rules
 
 - `data/` is generated. Change `export.py`, never the files. `export.py` stays standard library only.
+- The BSI's files come only from catalog's released state, through `reader/read_freigabe.py` and
+  `freigabe-bedarf.json`. Never read the BSI's repository directly. `reader/read_freigabe.py` is a copy from
+  catalog: never edit it here, copy a newer version unchanged.
 - Link requirements by UUID (`alt-identifier` in the mapping and in the catalog), never by ID: the BSI
   has reassigned IDs. `scripts/generate_docs.py` in `grundschutz-docs/docs` does the same; change both together.
   Background: <https://grundschutz-docs.de/befunde/vergleich-falsche-ziele-nach-neuvergabe/>

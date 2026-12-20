@@ -7,12 +7,14 @@ Issues are welcome, also without code: a wrong record, a missing field, a use ca
 ```sh
 sh scripts/setup-git.sh                      # once per clone: commit hooks and message template
 python3 -m unittest discover -s tests        # standard library only
-python3 export.py                            # needs a checkout of the BSI catalog, see README.md
+python3 export.py                            # needs a checkout of grundschutz-docs/catalog, see README.md
 ```
 
-`data/` is written by `export.py`. Change the script, not the files. A daily workflow commits new exports
-directly to `main`, after the form guard of `grundschutz-docs/catalog` has checked the BSI state (job `guard` in
-`.github/workflows/export.yml`).
+`data/` is written by `export.py`. Change the script, not the files. An hourly workflow commits new exports
+directly to `main`. It reads the BSI's files only from the state `grundschutz-docs/catalog` released, through
+`reader/read_freigabe.py`. That file is a copy of catalog's reader: change it only by copying a newer version from
+catalog unchanged; `tests/test_freigabe.py` checks it. A file the export needs from the BSI goes into
+`freigabe-bedarf.json` first.
 
 ## Commits and branches
 

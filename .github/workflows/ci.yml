@@ -13,10 +13,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # With its history: the copy of catalog's reader must equal a version on catalog's main (tests/test_freigabe.py).
+      # Only here, not in the hourly export, so that a new version in catalog never stops the export.
+      - name: Checkout grundschutz-docs/catalog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: grundschutz-docs/catalog
+          ref: main
+          fetch-depth: 0
+          path: catalog
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: python3 -B -m unittest discover -s tests
+        env:
+          CATALOG_CHECKOUT: catalog
+          CATALOG_MAIN: HEAD
 
   commits:
     # Dependabot writes its own subjects, which can exceed the length limit.

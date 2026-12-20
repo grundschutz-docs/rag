@@ -57,14 +57,15 @@ cp .env.example .env   # point it at your Qdrant and embedding server, or leave 
 ```mermaid
 flowchart TD
     BSI[("BSI Stand-der-Technik-Bibliothek<br/>OSCAL JSON")]
-    EXP["export.py<br/>runs daily in CI"]
+    CAT[("grundschutz-docs/catalog<br/>released, checked state")]
+    EXP["export.py<br/>runs hourly in CI"]
     JSONL[("data/grundschutzpp-controls.jsonl<br/>committed to this repo")]
     IDX["run.sh → index.py"]
     EMB["Embedding API<br/>Ollama, vLLM, OpenAI or compatible"]
     QD[("Qdrant<br/>local or Cloud")]
     Q["query.sh with your question"]
 
-    BSI --> EXP --> JSONL --> IDX
+    BSI --> CAT --> EXP --> JSONL --> IDX
     IDX <-->|"text / vectors"| EMB
     IDX -->|"vectors + records"| QD
     EMB <-->|"question / vector"| Q
@@ -72,10 +73,11 @@ flowchart TD
 ```
 
 1. **The BSI publishes the catalog** as OSCAL JSON in the public Stand-der-Technik-Bibliothek repository. That is the only source.
-2. **`export.py` turns it into lines.** It runs daily in CI and needs only Python's standard library. Before it runs, the form guard of [`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog) checks that the BSI has not changed the form of its data; if it has, nothing is exported until a person has accepted the new form there. export.py also checks every record before it writes the file. It writes one line per requirement, resolves threats and tags into plain text, attaches the links to the old requirements, and joins title, verb, requirement and guidance into one `text` block that can be embedded as it is. It never touches an embedding model or Qdrant.
-3. **The JSONL file is committed here**, with no embeddings baked in. You choose the model, and the file stays useful for any other tool.
-4. **`run.sh` embeds and indexes.** Each `text` block becomes a vector, a row of numbers that represents its meaning. Vector and full record are stored in Qdrant. The point ID derives from the control ID, so re-running after a catalog update overwrites entries in place instead of duplicating them. After all entries are written, it removes those of controls that are no longer in the file. It only touches points it created itself, so other data in the same collection stays. If more than 10 % of the file's size would go, it removes nothing and says so (`--force-prune` removes them anyway, `--no-prune` turns the clean-up off).
-5. **`query.sh` searches.** The question is embedded with the same model, and Qdrant returns the nearest requirements.
+2. **[`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog) releases it.** catalog is the only place that reads the BSI. It checks every new state (the form of the data, two independent readers, the BSI's history) and a person merges each release; the BSI's files then sit unchanged in its folder `conformance/states/freigabe/`. This repository never reads the BSI directly.
+3. **`export.py` turns it into lines.** It runs hourly in CI and needs only Python's standard library. It reads only the files listed in [`freigabe-bedarf.json`](freigabe-bedarf.json), through [`reader/read_freigabe.py`](reader/read_freigabe.py), catalog's reader, which checks the size and SHA-256 of every file and refuses anything else. export.py also checks every record before it writes the file. It writes one line per requirement, resolves threats and tags into plain text, attaches the links to the old requirements, and joins title, verb, requirement and guidance into one `text` block that can be embedded as it is. It never touches an embedding model or Qdrant.
+4. **The JSONL file is committed here**, with no embeddings baked in. You choose the model, and the file stays useful for any other tool.
+5. **`run.sh` embeds and indexes.** Each `text` block becomes a vector, a row of numbers that represents its meaning. Vector and full record are stored in Qdrant. The point ID derives from the control ID, so re-running after a catalog update overwrites entries in place instead of duplicating them. After all entries are written, it removes those of controls that are no longer in the file. It only touches points it created itself, so other data in the same collection stays. If more than 10 % of the file's size would go, it removes nothing and says so (`--force-prune` removes them anyway, `--no-prune` turns the clean-up off).
+6. **`query.sh` searches.** The question is embedded with the same model, and Qdrant returns the nearest requirements.
 
 ## Running it yourself
 
@@ -124,6 +126,7 @@ One JSON object per line, one line per control/requirement (every node in the ca
 | `text` | Statement + guidance pre-composed into one block, ready to embed as-is |
 | `source_url` | Canonical link back to the live, readable page |
 | `license`, `catalog_source`, `generated_at` | Provenance; `generated_at` is when the content last changed, not when the export last ran |
+| `freigabe`, `bsi_commit`, `fb1` | The released state of catalog this record is derived from (`fg1:…`), the BSI commit of that state, and the fingerprint of its fact book. `bsi_commit` and `fb1` can be recomputed by anyone from the BSI's repository, without trusting catalog |
 
 `index.py` embeds the `text` field and stores the whole record as the Qdrant point's payload. Use `text` as-is, or build your own composition from the raw fields (for example fold `tags` into the embedded text for better keyword alignment). Because the payload holds all fields, Qdrant filters can use them (`modal_verb`, `sec_level`, …).
 
@@ -157,7 +160,7 @@ GC.1.1 – Errichtung und Aufrechterhaltung eines ISMS … (https://grundschutz-
 
 This lowers the risk; it does not remove it. Invisible characters that could hide such a sentence are already stopped
 upstream: the form guard of [`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog) stops at any
-character that never appeared at its place in the catalog before.
+character that never appeared at its place in the catalog before, and only a state that passed it is released.
 
 ## Configuration
 
@@ -181,7 +184,7 @@ Keep `EMBEDDING_API_KEY` in `.env` rather than passing `--api-key`, so the key d
 
 ## Regenerating the export yourself
 
-You only need this if you don't trust the committed `data/grundschutzpp-controls.jsonl` or want to point it at a different catalog edition. `export.py` is pure stdlib (no install step) and reads the OSCAL catalog plus three BSI-provided auxiliary files (`basethreats.csv`, `tags.csv`, the old↔new mapping JSON) from a local sibling checkout of [`BSI-Bund/Stand-der-Technik-Bibliothek`](https://github.com/BSI-Bund/Stand-der-Technik-Bibliothek) by default, same layout as [`grundschutz-docs/docs`](https://github.com/grundschutz-docs/docs). Alternatively set the `GRUNDSCHUTZPP_*` variables (see `.env.example`), the same convention `.github/workflows/export.yml` uses in CI.
+You only need this if you don't trust the committed `data/grundschutzpp-controls.jsonl` or want to check it. `export.py` is pure stdlib (no install step) and reads the released state from a local checkout of [`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog) next to this repository (`../Grundschutz-Catalog`), or from the folder in `GRUNDSCHUTZPP_FREIGABE` (see `.env.example`), as `.github/workflows/export.yml` does in CI. It reads only the files in `freigabe-bedarf.json` and stops if any of them differs from what catalog released.
 
 ```bash
 python3 export.py
@@ -198,8 +201,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY
 
 ## Licensing
 
-- **Code** in this repo: MIT (see `LICENSE`).
-- **Catalog content** in `data/grundschutzpp-controls.jsonl` (`statement`, `guidance`, titles, tag hints, threat labels): **CC BY-SA 4.0, © BSI-Bund**, per the upstream catalog's own license — same as [`grundschutz-docs/docs`](https://github.com/grundschutz-docs/docs#license). If you build something on top of this data, attribute the BSI and keep the same license on derivatives of the catalog text itself.
+- **Code** in this repo: MIT (see `LICENSE`), except `reader/read_freigabe.py`.
+- **`reader/read_freigabe.py`** is an unchanged copy from [`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog), Copyright (c) 2026 Bruno Deanoz, under the Apache License 2.0; its text is in [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
+- **Catalog content** in `data/grundschutzpp-controls.jsonl` (`statement`, `guidance`, titles, tag hints, threat labels): **CC BY-SA 4.0, © BSI-Bund**, derived (restructured into one record per requirement, not unchanged) from the released state named in each record's `freigabe` field, per the upstream catalog's own license — same as [`grundschutz-docs/docs`](https://github.com/grundschutz-docs/docs#license). If you build something on top of this data, attribute the BSI and keep the same license on derivatives of the catalog text itself.
 - **Old IT-Grundschutz-Kompendium**: not reproduced here in any form. The [BSI's terms of use](https://www.bsi.bund.de/DE/Service/Nutzungsbedingungen/Nutzungsbedingungen_node.html) allow its free downloads only for non-commercial purposes and require the BSI's prior consent for any further use. `predecessors` therefore carries only the old requirement's ID, its relationship to the new one, and a link to the BSI's own PDF.
 
 This project is unofficial and independent — not affiliated with, endorsed by, or produced by the Bundesamt für Sicherheit in der Informationstechnik (BSI).

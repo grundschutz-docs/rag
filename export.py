@@ -3,42 +3,49 @@
 Reads the Grundschutz++ resolved OSCAL catalog and writes one JSON object
 per control to data/grundschutzpp-controls.jsonl -- plain text + metadata,
 no embeddings. Mirrors the accessor logic in grundschutz-docs/docs'
-scripts/generate_docs.py (same env var names, same OSCAL field names), but
-returns data instead of rendering MDX.
+scripts/generate_docs.py (same OSCAL field names), but returns data instead
+of rendering MDX.
+
+The BSI's files come from a state released by grundschutz-docs/catalog
+(folder conformance/states/freigabe/, set GRUNDSCHUTZPP_FREIGABE to read
+another checkout), only those listed in freigabe-bedarf.json, each checked
+by reader/read_freigabe.py. Every record names the released state.
 
 Pure stdlib, no dependencies -- only needed if you want to regenerate the
 export yourself; the committed data/grundschutzpp-controls.jsonl is kept
-in sync daily by .github/workflows/export.yml.
+in sync hourly by .github/workflows/export.yml.
 
     python3 export.py
 """
 import copy
 import csv
 import hashlib
+import io
 import json
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent
-SIBLING_ROOT = REPO_ROOT.parent  # same layout as grundschutz-docs/docs: catalog repo checked out next to this one
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reader"))
+import read_freigabe  # noqa: E402  (copy of grundschutz-docs/catalog's reader, Apache-2.0)
 
-DEFAULT_CATALOG_FILE = (
-    SIBLING_ROOT / "Grundschutz-PlusPlus" / "control_layer" / "Grundschutz++" / "Grundschutz++-resolved_catalog.json"
-)
-DEFAULT_BASETHREATS_FILE = SIBLING_ROOT / "Grundschutz-PlusPlus" / "documentation" / "namespaces" / "basethreats.csv"
-DEFAULT_TAGS_FILE = SIBLING_ROOT / "Grundschutz-PlusPlus" / "documentation" / "namespaces" / "tags.csv"
-DEFAULT_MAPPING_FILE = (
-    SIBLING_ROOT / "Grundschutz-PlusPlus" / "control_layer" / "Mappings" / "IT-GS2023-zu-GSpp" / "ITGS-to-GS++-mapping_collection.json"
-)
+REPO_ROOT = Path(__file__).resolve().parent
+SIBLING_ROOT = REPO_ROOT.parent  # same layout as the organisation's other repositories: catalog checked out next to this one
+
+# The BSI's files are read only from a state released by grundschutz-docs/catalog (its ADR 0005), and only the files
+# listed in freigabe-bedarf.json, each checked for size and SHA-256 by reader/read_freigabe.py (its ADR 0006).
+DEFAULT_FREIGABE_DIR = SIBLING_ROOT / "Grundschutz-Catalog" / "conformance" / "states" / "freigabe"
 DEFAULT_BAUSTEINE_LINKS_FILE = REPO_ROOT / "data" / "bsi-kompendium-2023-bausteine.json"
 DEFAULT_OUT_FILE = REPO_ROOT / "data" / "grundschutzpp-controls.jsonl"
 
-CATALOG_FILE = Path(os.environ.get("GRUNDSCHUTZPP_CATALOG", DEFAULT_CATALOG_FILE))
-BASETHREATS_FILE = Path(os.environ.get("GRUNDSCHUTZPP_BASETHREATS", DEFAULT_BASETHREATS_FILE))
-TAGS_FILE = Path(os.environ.get("GRUNDSCHUTZPP_TAGS", DEFAULT_TAGS_FILE))
-MAPPING_FILE = Path(os.environ.get("GRUNDSCHUTZPP_MAPPING", DEFAULT_MAPPING_FILE))
+FREIGABE_DIR = Path(os.environ.get("GRUNDSCHUTZPP_FREIGABE", DEFAULT_FREIGABE_DIR))
+NEED_FILE = REPO_ROOT / "freigabe-bedarf.json"
+CATALOG_PATH = read_freigabe.CATALOG_PATH
+MAPPING_PATH = read_freigabe.MAPPING_PATH
+BASETHREATS_PATH = "documentation/namespaces/basethreats.csv"
+TAGS_PATH = "documentation/namespaces/tags.csv"
 BAUSTEINE_LINKS_FILE = Path(os.environ.get("BSI_BAUSTEINE_LINKS", DEFAULT_BAUSTEINE_LINKS_FILE))
 OUT_FILE = Path(os.environ.get("GRUNDSCHUTZPP_RAG_OUT", DEFAULT_OUT_FILE))
 SITE_URL = os.environ.get("SITE_URL", "https://grundschutz-docs.de").rstrip("/")
@@ -227,9 +234,9 @@ def check_records(records, previous_count=None):
         )
 
 
-def load_basethreats():
-    with BASETHREATS_FILE.open(newline="", encoding="utf-8") as f:
-        return {row["ID"]: row["Begriff"] for row in csv.DictReader(f)}
+def load_basethreats(data):
+    """basethreats.csv from its checked bytes; newline="" as with open(), so the CSV module sees CRLF itself."""
+    return {row["ID"]: row["Begriff"] for row in csv.DictReader(io.StringIO(data.decode("utf-8"), newline=""))}
 
 
 def threats_for_control(control, basethreats_by_id):
@@ -240,9 +247,8 @@ def threats_for_control(control, basethreats_by_id):
     return [{"id": tid, "label": basethreats_by_id.get(tid)} for tid in ids]
 
 
-def load_tags():
-    with TAGS_FILE.open(newline="", encoding="utf-8") as f:
-        return {row["Tag"]: row["Bedeutung"] for row in csv.DictReader(f)}
+def load_tags(data):
+    return {row["Tag"]: row["Bedeutung"] for row in csv.DictReader(io.StringIO(data.decode("utf-8"), newline=""))}
 
 
 # Same hand-curated synonym list as generate_docs.py's TAG_SYNONYMS, kept
@@ -403,7 +409,8 @@ def build_text(control_id, title, modal_verb, statement, guidance):
     return "\n\n".join(parts)
 
 
-def build_record(control, control_index, params_by_id, basethreats_by_id, tags_by_id, predecessor_index, baustein_links, generated_at):
+def build_record(control, control_index, params_by_id, basethreats_by_id, tags_by_id, predecessor_index, baustein_links, generated_at,
+                 herkunft=None):
     control_id = control["id"]
     title = control.get("title", "")
     modal_verb = part_prop_value(control, "statement", "modal_verb")
@@ -433,6 +440,11 @@ def build_record(control, control_index, params_by_id, basethreats_by_id, tags_b
         "source_url": f"{SITE_URL}/grundschutzpp/{slug}/#{control_id}" if slug else None,
         "license": LICENSE_NOTICE,
         "catalog_source": CATALOG_REPO,
+        # The released state this record is derived from (catalog's specification freigabe-v1, section 7), and the
+        # BSI commit and fact book fingerprint that anyone can recompute from the BSI's repository.
+        "freigabe": (herkunft or {}).get("freigabe"),
+        "bsi_commit": (herkunft or {}).get("bsi_commit"),
+        "fb1": (herkunft or {}).get("fb1"),
         "generated_at": generated_at,
     }
 
@@ -453,19 +465,30 @@ def unchanged_generated_at(path, records):
     return stamps.pop() if len(stamps) == 1 and old == new else None
 
 
+def read_released_state():
+    """The files of freigabe-bedarf.json from the released state, checked, or stop without writing anything."""
+    try:
+        return read_freigabe.read_state(str(FREIGABE_DIR), read_freigabe.read_need(str(NEED_FILE)))
+    except read_freigabe.Refused as e:
+        raise SystemExit(f"Export stopped, nothing written: the released state in {FREIGABE_DIR} was refused: {e}")
+
+
 def export():
-    data = json.loads(CATALOG_FILE.read_text())
+    state = read_released_state()
+    herkunft = {"freigabe": state.kennung, "bsi_commit": state.bsi_commit, "fb1": state.fb1}
+    data = json.loads(state.dateien[CATALOG_PATH].decode("utf-8"))
     catalog = normalize_bsi_format(data["catalog"])
     params_by_id = build_params_index(catalog)
     control_index = build_control_index(catalog)
-    basethreats_by_id = load_basethreats()
-    tags_by_id = load_tags()
-    mapping_data = json.loads(MAPPING_FILE.read_text())
+    basethreats_by_id = load_basethreats(state.dateien[BASETHREATS_PATH])
+    tags_by_id = load_tags(state.dateien[TAGS_PATH])
+    mapping_data = json.loads(state.dateien[MAPPING_PATH].decode("utf-8"))
     check_mapping_uuids(mapping_data, catalog, MAPPING_STATE_FILE)
     predecessor_index = build_predecessor_index(mapping_data, catalog)
     baustein_links = json.loads(BAUSTEINE_LINKS_FILE.read_text())["bausteine"]
     records = [
-        build_record(control, control_index, params_by_id, basethreats_by_id, tags_by_id, predecessor_index, baustein_links, None)
+        build_record(control, control_index, params_by_id, basethreats_by_id, tags_by_id, predecessor_index, baustein_links, None,
+                     herkunft)
         for group in catalog.get("groups", [])
         for control in collect_controls(group)
     ]
@@ -483,6 +506,7 @@ def export():
     src = catalog_source(catalog)
     print(f"Wrote {count} controls to {OUT_FILE}")
     print(f"Catalog: {src['title']} ({src['version'] or 'no version'}, {src['document_id'] or 'no document id'})")
+    print(f"Released state: {state.kennung} (BSI commit {state.bsi_commit}, {state.fb1})")
     return count
 
 

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "dateien": [
+    "control_layer/Grundschutz++/Grundschutz++-resolved_catalog.json",
+    "control_layer/Mappings/IT-GS2023-zu-GSpp/ITGS-to-GS++-mapping_collection.json",
+    "documentation/namespaces/basethreats.csv",
+    "documentation/namespaces/tags.csv"
+  ]
+}
