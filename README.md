@@ -9,7 +9,7 @@
 
 The BSI's Grundschutz++ catalog as data a language model can search: one JSONL file with every requirement of the catalog, and a script that embeds it into [Qdrant](https://qdrant.tech). Works with any OpenAI-compatible embedding server, local or hosted, so it can run entirely on your own hardware.
 
-This is the data pipeline behind [grundschutz-docs.de](https://grundschutz-docs.de), the readable rendering of the same catalog. It is for people who want to build their own RAG, chatbot or search on top of the catalog instead of reading the site. What you can build with it, and what you still have to build yourself, is on the [RAG page](https://grundschutz-docs.de/en/rag/) of the site ([Deutsch](https://grundschutz-docs.de/rag/)).
+It sits next to [grundschutz-docs.de](https://grundschutz-docs.de), the readable rendering of the same catalog, which has its own generator and does not read this repository. It is for people who want to build their own RAG, chatbot or search on top of the catalog instead of reading the site. What you can build with it, and what you still have to build yourself, is on the [RAG page](https://grundschutz-docs.de/en/daten/rag/) of the site ([Deutsch](https://grundschutz-docs.de/daten/rag/)). For checked, versioned facts on every BSI version, see [`grundschutz-docs/catalog`](https://github.com/grundschutz-docs/catalog).
 
 ## TL;DR
 
