@@ -11,7 +11,8 @@ python3 export.py                            # needs a checkout of the BSI catal
 ```
 
 `data/` is written by `export.py`. Change the script, not the files. A daily workflow commits new exports
-directly to `main`.
+directly to `main`, after the form guard of `grundschutz-docs/catalog` has checked the BSI state (job `guard` in
+`.github/workflows/export.yml`).
 
 ## Commits and branches
 
