@@ -29,6 +29,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # The BSI commit the guard checked; the export reads exactly this one, not whatever is newest by then.
+    outputs:
+      bsi: ${{ steps.check.outputs.bsi }}
     steps:
       - name: Checkout upstream BSI catalog
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,8 +60,10 @@ jobs:
         run: go build -o "$RUNNER_TEMP/formguard" ./cmd/formguard
 
       - name: Check the form of the BSI state
+        id: check
         run: |
           bsi=$(git -C upstream rev-parse HEAD)
+          echo "bsi=$bsi" >> "$GITHUB_OUTPUT"
           cat=$(git -C catalog rev-parse HEAD)
           code=0
           "$RUNNER_TEMP/formguard" check \
@@ -82,34 +87,27 @@ jobs:
     needs: guard
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # Read only: the push goes through the token of the sync app below, not through GITHUB_TOKEN.
     permissions:
       contents: read
     steps:
-      # One-hour token of the GitHub App "grundschutz-docs-sync" (owned by the organisation, contents and pull
-      # requests only, installed on docs and rag). main is protected by a ruleset: every person goes through a
-      # pull request, the app is the only actor allowed to push directly (see the commit step).
-      - name: Token of the sync app
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.SYNC_APP_CLIENT_ID }}
-          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-
+      # Checkout, tests and export run without any token that can write. The token of the sync app is made only in
+      # the last step, right before the push: nothing that reads BSI data runs while it exists.
       - name: Checkout this repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
-      - name: Checkout upstream BSI catalog
+      - name: Checkout the BSI commit the guard checked
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: BSI-Bund/Stand-der-Technik-Bibliothek
+          ref: ${{ needs.guard.outputs.bsi }}
           sparse-checkout: |
             control_layer/Grundschutz++
             control_layer/Mappings
             documentation/namespaces
           path: upstream
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -127,18 +125,72 @@ jobs:
           GRUNDSCHUTZPP_MAPPING: upstream/control_layer/Mappings/IT-GS2023-zu-GSpp/ITGS-to-GS++-mapping_collection.json
         run: python3 export.py
 
-      - name: Commit if changed
+      - name: Stage the export
+        id: stage
+        run: |
+          git add data/grundschutzpp-controls.jsonl data/mapping-uuids.json
+          if git diff --cached --quiet; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+
+      # One-hour token of the GitHub App "grundschutz-docs-sync" (owned by the organisation, contents and pull
+      # requests only, installed on docs and rag). main is protected by a ruleset: every person goes through a
+      # pull request, the app is the only actor allowed to push directly.
+      - name: Token of the sync app
+        if: steps.stage.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+
+      - name: Commit and push
+        if: steps.stage.outputs.changed == 'true'
         # Direct commit, not a PR like grundschutz-docs/docs' sync-catalog.yml:
         # a mechanical transform (OSCAL JSON -> JSONL) with no hand-written
         # prose. That alone was not enough: on 2026-12-18 a change of the BSI's
         # form went through unnoticed. So the form guard runs first (job
         # "guard"), and export.py checks every record before it writes
-        # (check_records). The ruleset on main lets only the sync app
-        # push directly; export.py keeps generated_at for unchanged content, so
-        # this commits only real catalog changes.
+        # (check_records). export.py keeps generated_at for unchanged content,
+        # so this commits only real catalog changes.
+        env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+          BSI: ${{ needs.guard.outputs.bsi }}
         run: |
           git config user.name "grundschutz-docs-sync[bot]"
           git config user.email "369548658+grundschutz-docs-sync[bot]@users.noreply.github.com"
-          git add data/grundschutzpp-controls.jsonl data/mapping-uuids.json
-          git diff --cached --quiet || git commit -m "chore(data): update the export from the upstream catalog"
-          git push
+          git commit -m "chore(data): update the export from the upstream catalog" -m "BSI commit $BSI, checked by the form guard."
+          git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+
+  # A failed run opens an issue (or comments on the open one); the next run that passes closes it. Before, a red run
+  # reached only the inbox of whoever last edited this file. Same pattern as grundschutz-docs/docs' sync-catalog.yml.
+  report:
+    needs: [guard, export]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GUARD: ${{ needs.guard.result }}
+          EXPORT: ${{ needs.export.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Export catalog failed"
+          open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ "$GUARD" = success ] && [ "$EXPORT" = success ]; then
+            [ -z "$open" ] || gh issue close "$open" --comment "This run passed: $RUN_URL"
+            exit 0
+          fi
+          if [ "$GUARD" = failure ]; then
+            reason="The form guard stopped: the BSI changed the form of its data. Nothing was exported; the last good export stays. Accept the new form in grundschutz-docs/catalog first."
+          else
+            reason="The export failed (job result: $EXPORT). Nothing was committed; the last good export stays."
+          fi
+          body=$(printf 'The daily export failed: %s\n\n%s\n' "$RUN_URL" "$reason")
+          if [ -z "$open" ]; then
+            gh issue create --title "$title" --body "$body"
+          else
+            gh issue comment "$open" --body "$body"
+          fi
