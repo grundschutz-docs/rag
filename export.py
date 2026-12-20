@@ -12,6 +12,7 @@ in sync daily by .github/workflows/export.yml.
 
     python3 export.py
 """
+import copy
 import csv
 import hashlib
 import json
@@ -43,6 +44,14 @@ OUT_FILE = Path(os.environ.get("GRUNDSCHUTZPP_RAG_OUT", DEFAULT_OUT_FILE))
 SITE_URL = os.environ.get("SITE_URL", "https://grundschutz-docs.de").rstrip("/")
 
 PARAM_RE = re.compile(r"\{\{\s*insert:\s*param,\s*([a-zA-Z0-9._-]+)\s*\}\}")
+
+# Since the BSI state of 2026-12-18 (commit 6d4a2b8) the OSCAL "id" of groups and controls is "_<uuid>" and the readable
+# identifier ("GC.1.1") sits in the prop "label". The readable form of every ID this export writes:
+READABLE_CONTROL_ID = re.compile(r"[A-Z]+(?:\.[0-9]+)+")
+READABLE_GROUP_ID = re.compile(r"[A-Z]+")
+UUID_ID = re.compile(r"_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# An export with fewer records than this share of the file it replaces stops, see check_records().
+MIN_SHARE_OF_PREVIOUS = 0.9
 
 # Fingerprint (title + statement) per mapping target UUID, see check_mapping_uuids().
 MAPPING_STATE_FILE = Path(os.environ.get("GRUNDSCHUTZPP_MAPPING_STATE", REPO_ROOT / "data" / "mapping-uuids.json"))
@@ -129,6 +138,93 @@ def collect_controls(node):
         yield from collect_controls(c)
     for g in node.get("groups", []):
         yield from collect_controls(g)
+
+
+# --- BSI format: readable identifier -------------------------------------------
+
+def _nodes(node):
+    """Every group and control under a catalog, group or control node, recursive."""
+    for g in node.get("groups", []) or []:
+        yield g
+        yield from _nodes(g)
+    for c in node.get("controls", []) or []:
+        yield c
+        yield from _nodes(c)
+
+
+def normalize_bsi_format(catalog):
+    """The catalog with the readable identifier as `id` of every group and control.
+
+    In the format since 2026-12-18 the `id` is "_<uuid>" and the readable identifier is the prop `label`. Everything
+    below (links, page addresses, the record's `id` and `source_url`) works on the readable one, so it is translated
+    once, here. A catalog in the old format comes back unchanged (the same object). Parameters keep "_<uuid>": no
+    record shows it, and the placeholders in the texts point at exactly that ID.
+
+    Stops instead of guessing: a node without exactly one label, an `id` that is not "_" + `alt-identifier`, an
+    identifier that occurs twice, or a mix of both formats. The same rule the generator of grundschutz-docs/docs
+    follows (normalisiere_bsi_format); until both read one shared source, change them together.
+    """
+    nodes = list(_nodes(catalog))
+    if not any(UUID_ID.fullmatch(str(n.get("id"))) for n in nodes):
+        return catalog
+    problems, seen = [], {}
+    result = copy.deepcopy(catalog)
+    for node in _nodes(result):
+        labels = [p.get("value") for p in node.get("props", []) or [] if p.get("name") == "label"]
+        uuid = prop_value(node, "alt-identifier")
+        if len(labels) != 1 or not labels[0]:
+            problems.append(f"{node.get('id')}: not exactly one label")
+            continue
+        if node.get("id") != f"_{uuid}" or not UUID_ID.fullmatch(str(node.get("id"))):
+            problems.append(f"{node.get('id')} ({labels[0]}): id is not _<alt-identifier>")
+            continue
+        if labels[0] in seen:
+            problems.append(f"{labels[0]}: occurs twice ({seen[labels[0]]} and {node['id']})")
+            continue
+        seen[labels[0]] = node["id"]
+        node["id"] = labels[0]
+    if problems:
+        raise SystemExit(
+            f"Catalog in the format with _<uuid> as id cannot be translated safely ({len(problems)} problems):\n  - "
+            + "\n  - ".join(problems[:12])
+        )
+    return result
+
+
+def check_records(records, previous_count=None):
+    """Stops before anything is written if the records do not look like a catalog export.
+
+    The export once ran through a change of the BSI's format and wrote `_<uuid>` as every ID, a text that starts with
+    it and links that do not exist, with no check noticing. These are the properties a reader of the file relies on.
+    """
+    problems, ids, uuids = [], set(), set()
+    for r in records:
+        i = r.get("id")
+        if not isinstance(i, str) or not READABLE_CONTROL_ID.fullmatch(i):
+            problems.append(f"id {i!r} is not a readable identifier")
+            continue
+        if i in ids:
+            problems.append(f"{i}: id occurs twice")
+        ids.add(i)
+        u = r.get("uuid")
+        if not u:
+            problems.append(f"{i}: no uuid")
+        elif u in uuids:
+            problems.append(f"{i}: uuid {u} occurs twice")
+        uuids.add(u)
+        if not READABLE_GROUP_ID.fullmatch(str(r.get("group_id"))):
+            problems.append(f"{i}: group_id {r.get('group_id')!r} is not a readable identifier")
+        if not str(r.get("text", "")).startswith(f"{i} – "):
+            problems.append(f"{i}: text does not start with the identifier")
+        url = r.get("source_url") or ""
+        if not re.fullmatch(re.escape(SITE_URL) + r"/grundschutzpp/[a-z]+/#" + re.escape(i), url):
+            problems.append(f"{i}: source_url {url!r} has not the form <site>/grundschutzpp/<group>/#<id>")
+    if previous_count and len(records) < MIN_SHARE_OF_PREVIOUS * previous_count:
+        problems.append(f"{len(records)} records, the file it replaces has {previous_count}")
+    if problems:
+        raise SystemExit(
+            f"Export stopped, nothing written ({len(problems)} problems):\n  - " + "\n  - ".join(problems[:12])
+        )
 
 
 def load_basethreats():
@@ -359,7 +455,7 @@ def unchanged_generated_at(path, records):
 
 def export():
     data = json.loads(CATALOG_FILE.read_text())
-    catalog = data["catalog"]
+    catalog = normalize_bsi_format(data["catalog"])
     params_by_id = build_params_index(catalog)
     control_index = build_control_index(catalog)
     basethreats_by_id = load_basethreats()
@@ -373,6 +469,8 @@ def export():
         for group in catalog.get("groups", [])
         for control in collect_controls(group)
     ]
+    previous_count = sum(1 for line in OUT_FILE.read_text(encoding="utf-8").splitlines() if line.strip()) if OUT_FILE.exists() else None
+    check_records(records, previous_count)
     generated_at = unchanged_generated_at(OUT_FILE, records) or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
