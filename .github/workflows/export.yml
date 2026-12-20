@@ -7,6 +7,12 @@ on:
     # the same minute, catches catalog updates the same day either way.
     - cron: '30 6 * * *'
   workflow_dispatch:
+  # A change to this workflow runs the form guard (only that job) before it is merged.
+  pull_request:
+    paths: ['.github/workflows/export.yml']
+
+permissions:
+  contents: read
 
 # A manual run landing on top of the daily cron would otherwise push the
 # same branch from two directions at once.
@@ -14,7 +20,67 @@ concurrency:
   group: export-catalog
 
 jobs:
+  # The form guard of grundschutz-docs/catalog checks the BSI state before anything is exported. On 2026-12-18 the
+  # BSI changed the form of its data (UUIDs as id, the readable identifier moved to a prop); the export ran through
+  # it and wrote wrong data for two days, every run green. The guard stopped at that state. It follows catalog's main
+  # on purpose: once a person accepts a new form there (accepted-form.json), this export goes on by itself.
+  # Its own job without the sync app's token: code from another repository never runs next to a token that can push.
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout upstream BSI catalog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: BSI-Bund/Stand-der-Technik-Bibliothek
+          sparse-checkout: |
+            control_layer/Grundschutz++
+            documentation/namespaces
+          path: upstream
+          persist-credentials: false
+
+      - name: Checkout grundschutz-docs/catalog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: grundschutz-docs/catalog
+          path: catalog
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: catalog/go.mod
+          cache: false
+
+      - name: Build the form guard
+        working-directory: catalog
+        run: go build -o "$RUNNER_TEMP/formguard" ./cmd/formguard
+
+      - name: Check the form of the BSI state
+        run: |
+          bsi=$(git -C upstream rev-parse HEAD)
+          cat=$(git -C catalog rev-parse HEAD)
+          code=0
+          "$RUNNER_TEMP/formguard" check \
+            -catalog "upstream/control_layer/Grundschutz++/Grundschutz++-resolved_catalog.json" \
+            -namespaces upstream/documentation/namespaces \
+            -accepted catalog/conformance/states/accepted-form.json > "$RUNNER_TEMP/report" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/report"
+          {
+            echo "### Form guard: exit $code"
+            echo "BSI commit \`$bsi\`, checked with grundschutz-docs/catalog \`$cat\`."
+            echo '```'
+            head -80 "$RUNNER_TEMP/report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -eq 1 ]; then
+            echo "::error::The BSI changed the form of its data. Accept the new form in grundschutz-docs/catalog first; until then the last good export stays."
+          fi
+          exit "$code"
+
   export:
+    needs: guard
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # Read only: the push goes through the token of the sync app below, not through GITHUB_TOKEN.
     permissions:
@@ -63,9 +129,11 @@ jobs:
 
       - name: Commit if changed
         # Direct commit, not a PR like grundschutz-docs/docs' sync-catalog.yml:
-        # this is a pure mechanical transform (OSCAL JSON -> JSONL), nothing
-        # here is hand-rendered prose that benefits from human review, and the
-        # tests above run before it. The ruleset on main lets only the sync app
+        # a mechanical transform (OSCAL JSON -> JSONL) with no hand-written
+        # prose. That alone was not enough: on 2026-12-18 a change of the BSI's
+        # form went through unnoticed. So the form guard runs first (job
+        # "guard"), and export.py checks every record before it writes
+        # (check_records). The ruleset on main lets only the sync app
         # push directly; export.py keeps generated_at for unchanged content, so
         # this commits only real catalog changes.
         run: |
