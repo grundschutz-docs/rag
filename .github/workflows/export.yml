@@ -30,10 +30,11 @@ jobs:
       contents: read
     outputs:
       catalog: ${{ steps.export.outputs.catalog }}
+      changed: ${{ steps.stage.outputs.changed }}
     steps:
-      # Checkout, tests and export run without any token that can write. The token of the sync app is made only in the
-      # last step, right before the push, and only if something changed. No code of another repository runs in this
-      # job: catalog is checked out as data, its reader is the copy in this repository, reviewed in a pull request.
+      # Checkout, tests and export run without any token that can write and without the key of the sync app, which only
+      # the job "push" can read. No code of another repository runs in this job: catalog is checked out as data, its
+      # reader is the copy in this repository, reviewed in a pull request.
       - name: Checkout this repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,19 +65,65 @@ jobs:
           python3 -B export.py
           echo "catalog=$(git -C catalog rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Stage the export
+      - name: Did the export change anything?
         id: stage
         run: |
+          if git diff --quiet -- data/grundschutzpp-controls.jsonl data/mapping-uuids.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Hand the export to the job "push"
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: export
+          path: |
+            data/grundschutzpp-controls.jsonl
+            data/mapping-uuids.json
+          retention-days: 3
+          if-no-files-found: error
+
+  # The only job that holds the key of the sync app: a secret of the environment "sync", which only main may use. It
+  # runs no code of the export; it takes the two files from the job "export", commits them on the commit that job
+  # exported from, and pushes. If main moved in between, the push fails and the next hourly run exports again.
+  push:
+    needs: export
+    if: needs.export.outputs.changed == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: sync
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the commit that was exported
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: export
+          path: ${{ runner.temp }}/export
+
+      - name: Take exactly the two exported files
+        env:
+          IN: ${{ runner.temp }}/export
+        run: |
+          # Only these two files, nothing else from the artifact, no links.
+          found=$(cd "$IN" && find . -mindepth 1 \( -type f -o -type l \) | sort | tr '\n' ' ')
+          [ "$found" = "./grundschutzpp-controls.jsonl ./mapping-uuids.json " ] || { echo "::error::unexpected files in the artifact: $found"; exit 1; }
+          [ ! -L "$IN/grundschutzpp-controls.jsonl" ] && [ ! -L "$IN/mapping-uuids.json" ] || { echo "::error::a link in the artifact"; exit 1; }
+          cp "$IN/grundschutzpp-controls.jsonl" "$IN/mapping-uuids.json" data/
           git add data/grundschutzpp-controls.jsonl data/mapping-uuids.json
-          if git diff --cached --quiet; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+          [ -z "$(git status --porcelain --untracked-files=all | grep -v -x -F -e 'M  data/grundschutzpp-controls.jsonl' -e 'M  data/mapping-uuids.json')" ] ||
+            { echo "::error::the export changed more than its two files"; git status --porcelain; exit 1; }
 
       # One-hour token of the GitHub App "grundschutz-docs-sync" (owned by the organisation, contents and pull
       # requests only, installed on docs and rag). main is protected by a ruleset: every person goes through a
       # pull request, the app is the only actor allowed to push directly.
       - name: Token of the sync app
-        # Only on main: a manual run can be started on any branch, and pushing that branch's HEAD to main would skip
-        # every review.
-        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -84,13 +131,12 @@ jobs:
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
 
       - name: Commit and push
-        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         # Direct commit, not a PR like grundschutz-docs/docs' sync: a mechanical transform (OSCAL JSON -> JSONL) of a
         # state a person released in catalog. export.py checks every record before it writes (check_records) and
         # keeps generated_at for unchanged content, so this commits only real changes.
         env:
           TOKEN: ${{ steps.app-token.outputs.token }}
-          CATALOG: ${{ steps.export.outputs.catalog }}
+          CATALOG: ${{ needs.export.outputs.catalog }}
         run: |
           read -r kennung bsi <<< "$(python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); print(r["freigabe"], r["bsi_commit"])' data/grundschutzpp-controls.jsonl)"
           [ -n "$kennung" ] && [ -n "$bsi" ] || { echo "::error::the export names no released state"; exit 1; }
@@ -126,7 +172,7 @@ jobs:
   # A failed run opens an issue (or comments on the open one); the next run that passes closes it. The same for the
   # signs of life of catalog's gate.
   report:
-    needs: [export, lebenszeichen]
+    needs: [export, push, lebenszeichen]
     if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -137,6 +183,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EXPORT: ${{ needs.export.result }}
+          PUSH: ${{ needs.push.result }}
           AGE: ${{ needs.lebenszeichen.outputs.age }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -156,10 +203,11 @@ jobs:
               [ "$(printf '%s' "$last" | sed '1d')" = "$(printf '%s' "$3" | sed '1d')" ] || gh issue comment "$open" --body "$3"
             fi
           }
-          if [ "$EXPORT" = success ]; then
+          # "push" is skipped when nothing changed; that is a success too.
+          if [ "$EXPORT" = success ] && { [ "$PUSH" = success ] || [ "$PUSH" = skipped ]; }; then
             issue "Export catalog failed" ok ""
           else
-            issue "Export catalog failed" bad "$(printf 'The hourly export failed: %s\n\nThe export stopped (job result: %s). Nothing was committed; the last good export stays. If the released state of grundschutz-docs/catalog was refused, the log names the file and the check.\n' "$RUN_URL" "$EXPORT")"
+            issue "Export catalog failed" bad "$(printf 'The hourly export failed: %s\n\nThe export stopped (export: %s, push: %s). Nothing was committed; the last good export stays. If the released state of grundschutz-docs/catalog was refused, the log names the file and the check.\n' "$RUN_URL" "$EXPORT" "$PUSH")"
           fi
           # The age goes into the first line, which the comparison leaves out: the hours alone are no new reason.
           case "$AGE" in
