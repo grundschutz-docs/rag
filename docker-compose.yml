@@ -1,5 +1,5 @@
 # Zero-setup local demo path: `docker compose up -d` gives you a local
-# Qdrant and a local Ollama with bge-m3 already pulled, so `gspp-rag import`
+# Qdrant and a local Ollama with bge-m3 already pulled, so `./run.sh`
 # works immediately with zero paid services and zero manual model pulls.
 services:
   qdrant:
