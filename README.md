@@ -15,7 +15,7 @@ It sits next to [grundschutz-docs.de](https://grundschutz-docs.de), the readable
 
 - **RAG** means: search first, then answer. An assistant fetches the matching requirements from the catalog and answers from those passages, not from the language model's memory.
 - **What it enables:** ask questions in your own words and get hits with ID and a link to the source; search by meaning instead of keyword; filter first (for example `MUSS` only, or one security level); hold your own policies up against the catalog.
-- **What is here:** `data/grundschutzpp-controls.jsonl`, kept in sync with the BSI catalog every day, and `run.sh` / `query.sh` to index and search it.
+- **What is here:** `data/grundschutzpp-controls.jsonl`, checked against the released state of the BSI catalog every hour, and `run.sh` / `query.sh` to index and search it.
 
 ## Why Grundschutz++ suits this
 
@@ -50,7 +50,7 @@ cp .env.example .env   # point it at your Qdrant and embedding server, or leave 
 
 **A different embedding server:** set `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL` and, if the server wants one, `EMBEDDING_API_KEY` in `.env`. The only requirement is that the server speaks the OpenAI embeddings API. See [Configuration](#configuration).
 
-`query.sh` prints the most similar requirements with ID, score and link. Turning them into an answer takes a language model, which you connect yourself. That step is not part of this repository.
+`query.sh` prints the most similar requirements with ID, score and link (the 5 best by default; `--limit 10` shows more). Turning them into an answer takes a language model, which you connect yourself. That step is not part of this repository.
 
 ## How it works
 
@@ -58,6 +58,8 @@ cp .env.example .env   # point it at your Qdrant and embedding server, or leave 
 flowchart TD
     BSI[("BSI Stand-der-Technik-Bibliothek<br/>OSCAL JSON")]
     CAT[("grundschutz-docs/catalog<br/>released, checked state")]
+    RDR["reader/read_freigabe.py<br/>only the files in freigabe-bedarf.json,<br/>size and SHA-256 checked"]
+    LINKS[("data/bsi-kompendium-2023-bausteine.json<br/>links to the BSI's PDFs")]
     EXP["export.py<br/>runs hourly in CI"]
     JSONL[("data/grundschutzpp-controls.jsonl<br/>committed to this repo")]
     IDX["run.sh → index.py"]
@@ -65,7 +67,8 @@ flowchart TD
     QD[("Qdrant<br/>local or Cloud")]
     Q["query.sh with your question"]
 
-    BSI --> CAT --> EXP --> JSONL --> IDX
+    BSI --> CAT --> RDR --> EXP --> JSONL --> IDX
+    LINKS --> EXP
     IDX <-->|"text / vectors"| EMB
     IDX -->|"vectors + records"| QD
     EMB <-->|"question / vector"| Q
